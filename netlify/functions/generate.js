@@ -39,14 +39,24 @@ export default async (request) => {
 
   if (GEMINI_KEY) {
     const r = await tryGemini(GEMINI_KEY, prompt);
-    if (r.ok) return json({ result: r.result, model: 'Gemini' }, 200);
+    if (r.ok) {
+      console.log('[MODEL] Gemini OK');
+      return json({ result: r.result, model: 'Gemini' }, 200);
+    }
+    // Do NOT swallow this. A silent fallback hides the failure it papers over.
+    console.warn('[MODEL] Gemini FAILED -> falling back to Groq. reason:', r.reason);
   }
 
   if (GROQ_KEY) {
     const r = await tryGroq(GROQ_KEY, prompt);
-    if (r.ok) return json({ result: r.result, model: 'Groq' }, 200);
+    if (r.ok) {
+      console.log('[MODEL] Groq OK (fallback)');
+      return json({ result: r.result, model: 'Groq' }, 200);
+    }
+    console.error('[MODEL] Groq ALSO FAILED. reason:', r.reason);
   }
 
+  console.error('[MODEL] All providers exhausted.');
   return json({
     error: 'Free usage is used up or the AI providers are busy right now.',
     outOfQuota: true
@@ -109,10 +119,18 @@ HOW TO PRIORITIZE:
 4. DEMAND SPECIFIC RECORDS the city actually maintains (meter outage logs, sweeper route logs, the officer's photos and notes). A specific demand is far stronger than a vague request for evidence.
 5. If the user gave NO affirmative facts, hold the city to its burden of proof and attack the citation's accuracy and the adequacy of notice.
 
-QUOTING THE LAW: quote VERBATIM statutory text where it strengthens the argument. Cite sections by number. NEVER invent statutory language or section numbers. Never quote anything marked SUMMARY above.
+QUOTING THE LAW — THIS IS MANDATORY, NOT OPTIONAL: you have been given VERBATIM statutory text above. You MUST quote at least one verbatim passage from it, in quotation marks, inside the statement. Cite the section by number when you do. A statement that names a section without quoting its language wastes the strongest tool you have. NEVER invent statutory language or section numbers. NEVER quote anything marked SUMMARY.
 
 TONE: respectful, confident, direct. An assertion that the citation was improper, not a plea for a favor.
-BANNED: hedging ("it is difficult for me to understand", "I would appreciate"); soft qualifiers on your own defense ("typically", "generally", "usually", "may be"); "not this but that" constructions; em dashes.
+
+BANNED PHRASES — do not use any of these:
+- "I believe" / "I feel" / "it seems" / "it appears" — you are stating FACTS, not opinions. Write "I was actively unloading", never "I believe I was not responsible".
+- "I would appreciate" / "it is difficult for me to understand" / "I request that you consider"
+- Soft qualifiers on your own defense: "typically", "generally", "usually", "may be", "might be"
+- "not this but that" constructions
+- em dashes
+
+ASSERT, DO NOT ASK. Weak: "I request that the city verify the posted hours and cancel if it falls outside them." Strong: "The citation was issued at 09:20. If the posted sweeping hours ended before that time, the violation did not occur and the citation is invalid. I request the posted hours for this block be confirmed and the citation cancelled." State the consequence, then make the demand.
 
 THE FACTS:
 - Citation #: ${f.cite}
@@ -133,6 +151,8 @@ Return ONLY valid JSON:
 /* =================== PROVIDERS =================== */
 
 async function tryGemini(key, prompt) {
+  let lastReason = 'unknown';
+
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const res = await fetch(
@@ -152,16 +172,24 @@ async function tryGemini(key, prompt) {
         return { ok: true, result: parseResult(data.candidates[0].content.parts[0].text) };
       }
 
+      // Capture the ACTUAL error body. This is the information that was
+      // being thrown away before, and it is exactly what we need to know:
+      // 429 = quota exhausted, 503 = overloaded, 400/403 = key problem.
+      const body = await res.text().catch(() => '');
+      lastReason = `HTTP ${res.status} ${body.slice(0, 300)}`;
+
       if ((res.status === 503 || res.status === 429) && attempt < 3) {
         await sleep(600 * attempt);
         continue;
       }
-      return { ok: false };
-    } catch {
-      return { ok: false };
+      return { ok: false, reason: lastReason };
+
+    } catch (err) {
+      lastReason = 'threw: ' + (err && err.message ? err.message : String(err));
+      return { ok: false, reason: lastReason };
     }
   }
-  return { ok: false };
+  return { ok: false, reason: lastReason };
 }
 
 async function tryGroq(key, prompt) {
@@ -178,11 +206,17 @@ async function tryGroq(key, prompt) {
         temperature: 0.4
       })
     });
-    if (!res.ok) return { ok: false };
+
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, reason: `HTTP ${res.status} ${body.slice(0, 300)}` };
+    }
+
     const data = await res.json();
     return { ok: true, result: parseResult(data.choices[0].message.content) };
-  } catch {
-    return { ok: false };
+
+  } catch (err) {
+    return { ok: false, reason: 'threw: ' + (err && err.message ? err.message : String(err)) };
   }
 }
 
