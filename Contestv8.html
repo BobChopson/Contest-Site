@@ -1,0 +1,557 @@
+<!--
+  ============================================================
+  CONTEST  —  LA City parking ticket self-help tool (v1)
+  ============================================================
+  This is ONE file. It is a complete website.
+  Open it in Chrome (double-click) and it runs. No install needed.
+
+  How it's organized, top to bottom:
+    1. <style>  — how it looks
+    2. <body>   — the visible page (the form, buttons, results)
+    3. <script> — the brains (deadline math + the AI call)
+
+  "BYOK" = Bring Your Own Key. The user pastes their own free
+  Google Gemini API key. It is stored ONLY in their browser
+  (localStorage) and sent ONLY to Google. It never touches any
+  server you control. That's the privacy story.
+  ============================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contest — fight your LA parking ticket</title>
+<style>
+  /* ---------- design tokens (the palette + type in one place) ---------- */
+  :root{
+    --ink:#12211c;         /* near-black green — text + dark panels */
+    --paper:#f3efe4;       /* warm document paper — page background */
+    --card:#fbf9f2;        /* lighter paper — cards sit on the page */
+    --amber:#c8641f;       /* signal amber — the deadline / urgency */
+    --amber-soft:#f0d9c3;
+    --line:#d8d1bf;        /* hairline rules */
+    --muted:#6b6656;       /* secondary text */
+    --good:#3f6b4c;        /* positive / safe */
+    --radius:4px;          /* crisp, docket-like corners */
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+    line-height:1.5;
+  }
+  /* a monospace utility face for labels + data, like a case file */
+  .mono{font-family:"SFMono-Regular",ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace}
+
+  .wrap{max-width:760px;margin:0 auto;padding:32px 20px 80px}
+
+  /* ---------- masthead ---------- */
+  header{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:8px}
+  .eyebrow{
+    font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+    font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);
+  }
+  h1{font-size:40px;line-height:1.02;margin:6px 0 4px;letter-spacing:-.01em}
+  .sub{color:var(--muted);font-size:15px;margin:0}
+
+  /* ---------- deadline banner (the signature element) ---------- */
+  #clock{
+    display:none;                 /* shown once a date is entered */
+    margin:22px 0;border:1px solid var(--line);border-left:4px solid var(--amber);
+    background:var(--card);border-radius:var(--radius);
+    padding:14px 16px;
+  }
+  #clock .days{font-size:34px;font-weight:700;line-height:1}
+  #clock .days.late{color:var(--amber)}
+  #clock small{color:var(--muted)}
+
+  /* ---------- sections + fields ---------- */
+  section{margin-top:34px}
+  .sec-head{display:flex;align-items:baseline;gap:12px;margin-bottom:14px}
+  .sec-num{
+    font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+    font-size:12px;color:var(--amber);letter-spacing:.1em;
+  }
+  .sec-head h2{font-size:20px;margin:0;font-weight:600}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:560px){.grid{grid-template-columns:1fr}}
+  label{display:block}
+  .lab{
+    font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+    font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+    margin-bottom:5px;
+  }
+  input,select,textarea{
+    width:100%;font:inherit;font-size:15px;color:var(--ink);
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:10px 12px;
+  }
+  input:focus,select,textarea:focus,select:focus{outline:2px solid var(--amber);outline-offset:1px}
+  textarea{min-height:70px;resize:vertical}
+  .hint{font-size:13px;color:var(--muted);margin:5px 0 0}
+
+  /* ---------- key box ---------- */
+  .keybox{background:var(--ink);color:#eee;border-radius:var(--radius);padding:16px 18px;margin-top:34px}
+  .keybox .lab{color:#b9b3a2}
+  .keybox input{background:#1c2f28;border-color:#33463e;color:#fff}
+  .keybox a{color:#e6a86e}
+  .keybox .hint{color:#9a9788}
+
+  /* ---------- buttons ---------- */
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    font:inherit;font-size:16px;cursor:pointer;border:none;border-radius:var(--radius);
+    padding:14px 22px;background:var(--amber);color:#fff;font-weight:600;
+  }
+  .btn:hover{filter:brightness(1.06)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--ink)}
+  .btn-row{margin-top:26px}
+
+  /* ---------- results ---------- */
+  #out{display:none;margin-top:40px;border-top:2px solid var(--ink);padding-top:8px}
+  .block{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-top:20px}
+  .block h3{margin:0 0 10px;font-size:16px;display:flex;justify-content:space-between;align-items:center}
+  .statement{white-space:pre-wrap;font-size:15px;line-height:1.6}
+  .copy{font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.06em;text-transform:uppercase;background:none;border:1px solid var(--line);border-radius:var(--radius);padding:5px 9px;cursor:pointer;color:var(--muted)}
+  .copy:hover{border-color:var(--amber);color:var(--amber)}
+  ul.check{list-style:none;padding:0;margin:0}
+  ul.check li{padding:7px 0 7px 26px;position:relative;border-bottom:1px solid var(--line)}
+  ul.check li:last-child{border-bottom:none}
+  ul.check li::before{content:"▢";position:absolute;left:0;color:var(--amber)}
+  .facts{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:14px}
+  .facts dt{color:var(--muted);font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+  .facts dd{margin:0}
+
+  .status{font-size:14px;color:var(--muted);margin-top:14px;min-height:20px}
+  .status.err{color:var(--amber)}
+
+  footer{margin-top:60px;border-top:1px solid var(--line);padding-top:18px;font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="eyebrow">City of Los Angeles · Initial Review · self-help</div>
+    <h1>Fight Your Ticket.</h1>
+    <p class="sub">It's your right to fight it. We help build your case and submit your contest to the City of Los Angeles.</p>
+  </header>
+
+  <!-- DEADLINE BANNER — appears once a date is entered -->
+  <div id="clock">
+    <div class="days" id="clockDays">—</div>
+    <small id="clockText"></small>
+  </div>
+
+  <!-- SECTION 1 — the facts off the ticket -->
+  <section>
+    <div class="sec-head"><span class="sec-num">01</span><h2>Your ticket</h2></div>
+    <p class="hint" style="margin-top:-6px;margin-bottom:14px">These are printed on the citation. (A future version reads them from a photo.)</p>
+    <div class="grid">
+      <label><span class="lab">Citation number</span><input id="cite" placeholder="e.g. 1234567890" autocomplete="off"></label>
+      <label><span class="lab">License plate</span><input id="plate" placeholder="e.g. 8ABC123" autocomplete="off"></label>
+      <label><span class="lab">Date issued</span><input id="date" type="date"></label>
+      <label><span class="lab">Time issued</span><input id="time" type="time"></label>
+      <label style="grid-column:1/-1"><span class="lab">Location</span><input id="loc" placeholder="e.g. 400 S Main St, Los Angeles"></label>
+      <label><span class="lab">Violation</span><input id="viol" placeholder="e.g. expired meter"></label>
+      <label><span class="lab">Fine amount</span><input id="fine" placeholder="e.g. $73"></label>
+    </div>
+  </section>
+
+  <!-- SECTION 2 — the smart questions that shape the argument -->
+  <section>
+    <div class="sec-head"><span class="sec-num">02</span><h2>Build your defense</h2></div>
+    <p class="hint" style="margin-top:-6px;margin-bottom:14px">Answer honestly. We argue only from what's true — that's what holds up.</p>
+
+    <label style="margin-bottom:14px">
+      <span class="lab">What type of ticket is it?</span>
+      <select id="qType">
+        <option value="">Select…</option>
+        <option>Expired meter</option>
+        <option>Street sweeping / cleaning</option>
+        <option>No parking permit / permit zone</option>
+        <option>Red zone / loading zone</option>
+        <option>Time limit exceeded</option>
+        <option>Expired registration</option>
+        <option>Other</option>
+      </select>
+    </label>
+
+    <label style="margin-bottom:14px">
+      <span class="lab">Was any sign or meter missing, faded, broken, or unclear?</span>
+      <textarea id="qSign" placeholder="e.g. the meter screen was blank / no visible street-cleaning sign on that block / sign was bent away from the street. If none, leave blank."></textarea>
+    </label>
+
+    <label style="margin-bottom:14px">
+      <span class="lab">Any factual error on the ticket?</span>
+      <textarea id="qError" placeholder="e.g. wrong plate, wrong location, wrong time, wrong vehicle description. If none, leave blank."></textarea>
+    </label>
+
+    <label>
+      <span class="lab">Any special circumstances?</span>
+      <textarea id="qCirc" placeholder="e.g. you had a valid permit not visible, were actively loading, a medical/emergency situation, you'd already sold the car. If none, leave blank."></textarea>
+    </label>
+  </section>
+
+  <!-- BYOK — the user's own free keys. Either one works; both gives you failover. -->
+  <div class="keybox">
+    <div style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:#b9b3a2;margin-bottom:12px">Your AI keys — add either, or both for failover</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+      <label>
+        <span class="lab">Gemini key (primary)</span>
+        <input id="key" type="password" placeholder="Google AI Studio key" autocomplete="off">
+      </label>
+      <label>
+        <span class="lab">Groq key (backup)</span>
+        <input id="keyGroq" type="password" placeholder="Starts with gsk_" autocomplete="off">
+      </label>
+    </div>
+    <p class="hint">Free keys: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a> (use a personal Gmail — school accounts often block key creation) · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a>. Add both and the app falls back to Groq when Gemini is overloaded. Keys stay on this device.</p>
+  </div>
+
+  <div class="btn-row">
+    <button class="btn" id="go">Build my case →</button>
+  </div>
+  <div class="status" id="status"></div>
+
+  <!-- RESULTS -->
+  <div id="out">
+    <div class="block" id="assessBlock" style="display:none">
+      <h3>Honest read on your case <span id="strengthPill" style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:4px"></span></h3>
+      <div id="assessText" style="font-size:15px"></div>
+    </div>
+
+    <div class="block">
+      <h3>Your ticket on file <button class="copy" data-copy="factsCopy">copy</button></h3>
+      <dl class="facts" id="facts"></dl>
+    </div>
+
+    <div class="block">
+      <h3>Your Initial Review statement <button class="copy" data-copy="stmt">copy</button></h3>
+      <div id="angleTag" style="display:none;font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--good);margin-bottom:10px"></div>
+      <div class="statement" id="stmt"></div>
+    </div>
+
+    <div class="block">
+      <h3>Bring these documents</h3>
+      <ul class="check" id="docs"></ul>
+    </div>
+
+    <div class="block" id="strengthenBlock" style="display:none">
+      <h3>Make it stronger before you file</h3>
+      <ul class="check" id="strengthen"></ul>
+    </div>
+
+    <div class="btn-row" style="display:flex;gap:12px;flex-wrap:wrap">
+      <button class="btn" id="portal">Open the LA contest form ↗</button>
+      <span class="hint" style="align-self:center">Opens in a new tab. Paste your statement into the reason box.</span>
+    </div>
+  </div>
+
+  <footer>
+    Not legal advice. This is a self-help tool that helps you write and organize your own contest.
+    Your data stays in your browser. LA City Initial Review must be filed within 21 days of the issue date (or 14 days from the first delinquency notice), per CA Vehicle Code §40215.
+  </footer>
+</div>
+
+<script>
+/* =====================================================================
+   THE BRAINS. Three jobs:
+   (A) remember the key   (B) run the deadline clock   (C) call the AI
+   ===================================================================== */
+
+/* tiny helper so we don't type document.getElementById all day */
+const $ = id => document.getElementById(id);
+
+/* ---- (A) remember the keys across visits (browser-only storage) ---- */
+$('key').value = localStorage.getItem('gemini_key') || '';
+$('key').addEventListener('input', e => localStorage.setItem('gemini_key', e.target.value.trim()));
+$('keyGroq').value = localStorage.getItem('groq_key') || '';
+$('keyGroq').addEventListener('input', e => localStorage.setItem('groq_key', e.target.value.trim()));
+
+/* ---- (B) the deadline clock: 21 days from the issue date ---- */
+$('date').addEventListener('change', updateClock);
+function updateClock(){
+  const v = $('date').value;
+  if(!v){ $('clock').style.display='none'; return; }
+  const issued = new Date(v + 'T00:00:00');
+  const deadline = new Date(issued); deadline.setDate(deadline.getDate() + 21);
+  const today = new Date(); today.setHours(0,0,0,0);
+  const left = Math.round((deadline - today) / 86400000); // ms → days
+
+  $('clock').style.display='block';
+  const daysEl = $('clockDays'), txtEl = $('clockText');
+  if(left > 0){
+    daysEl.textContent = left + (left===1?' day left':' days left');
+    daysEl.classList.toggle('late', left <= 5);
+    txtEl.textContent = 'to file your Initial Review (deadline ' + deadline.toLocaleDateString() + '). Filing suspends collection while they review.';
+  } else {
+    daysEl.textContent = 'Deadline passed';
+    daysEl.classList.add('late');
+    txtEl.textContent = 'The 21-day window from the issue date has passed. You may still have options if a delinquency notice was mailed recently (14 days from that). Worth checking.';
+  }
+}
+
+/* ---- (C) the main action ---- */
+$('go').addEventListener('click', run);
+
+async function run(){
+  const gemKey  = $('key').value.trim();
+  const groqKey = $('keyGroq').value.trim();
+  const cite = $('cite').value.trim();
+
+  if(!gemKey && !groqKey){ setStatus('Add at least one free key — Gemini or Groq (links above).', true); return; }
+  if(!cite){ setStatus('Add at least your citation number so the statement is complete.', true); return; }
+
+  setStatus('Building your case…');
+  $('go').disabled = true;
+
+  // gather everything the user typed
+  const t = {
+    cite, plate:$('plate').value.trim(), date:$('date').value, time:$('time').value,
+    loc:$('loc').value.trim(), viol:$('viol').value.trim(), fine:$('fine').value.trim(),
+    type:$('qType').value, sign:$('qSign').value.trim(),
+    error:$('qError').value.trim(), circ:$('qCirc').value.trim()
+  };
+
+  // KNOWLEDGE BASE: the real, LA-specific winning angles per violation type.
+  // This is what makes the argument sharp instead of generic — the model
+  // reasons from these actual grounds, not vague general knowledge.
+  const playbook = {
+    'Expired meter':
+      "LA observes an official meter grace period — a citation for a meter expired by only a few minutes may be dismissed on that basis alone; if the gap was small, raise it. If the meter was broken, jammed, blank-screened, rejected coins/card, or displayed an error, that is a strong affirmative ground: the city cannot cite for failure to pay a meter that could not accept payment. Reporting the malfunction to 311 creates an official record — if the user did this, it is powerful; if not, it is still worth requesting the city's meter maintenance and outage log for that meter on that date, which the city maintains. LAMC 88.13 governs meters. Also: if no alternative payment method was available (no nearby working meter, no functioning app or kiosk), say so.",
+    'Street sweeping / cleaning':
+      "TIMING IS THE STRONGEST ANGLE: a street-sweeping citation written even minutes outside the posted hours is invalid. LADOT's own published example: sweeping hours 7-9am Tuesday, citation written at 9:04am, citation found INVALID. Always test the citation time against posted hours. SECOND: signage. Signs must be clearly posted and visible to a reasonable driver — obscured by tree growth, bent, faded, missing, or too far from the space are all grounds. Temporary restrictions generally require 72 hours advance posting. THIRD: if sweeping had already occurred on that block before the citation, or the sweeper never came, the purpose of the restriction was not frustrated — request the sweeper's route or GPS log for that date, which the city maintains. FOURTH: active loading or unloading may be an applicable exception.",
+    'No parking permit / permit zone':
+      "If the user held a valid permit at the time, the violation did not occur — a permit that was valid but not visible, fell from the mirror, or was overlooked by the officer should be dismissed on proof of the permit. Provide the permit number and issuance date. If permit-zone signage was missing, unclear, or did not clearly delineate the zone boundary at the space in question, that is independent grounds. Also check whether the citation time falls within the permit-restriction hours at all — many permit zones are only in effect certain hours.",
+    'Red zone / loading zone':
+      "Active loading or unloading is a recognized exception in many loading zones — if the user was actively engaged in loading or unloading passengers or goods, assert this directly as the primary ground. Check the curb: faded, chipped, or ambiguous red paint, or a zone with no posted sign designating it, undercuts the notice a driver is entitled to. If the zone was not clearly marked at the specific space, a reasonable driver could not have known. Request the officer's photos showing the curb condition and signage at the time.",
+    'Time limit exceeded':
+      "The city bears the burden of proving the vehicle exceeded the limit. Challenge the reliability of the officer's timing evidence — chalk marks are easily disturbed, and a timestamped photo is the only reliable proof. Request the officer's timing notes and both photos (initial marking and citation). Check whether time-limit signage was clearly posted and visible at the space. If the user moved the vehicle and returned, the vehicle was not continuously parked and the violation did not occur.",
+    'Expired registration':
+      "If registration was valid at citation time — renewal processed, payment made, tags in the mail, or DMV records showing current registration — the violation did not occur, and DMV documentation is usually dispositive. Attach the DMV record or renewal receipt showing registration status on the citation date. If renewal payment was submitted before the citation but DMV processing lagged, that good-faith renewal plus processing delay is an extenuating circumstance.",
+    'Other':
+      "Apply the general LA grounds: the violation did not occur, the registered owner was not responsible, or extenuating circumstances existed. Systematically probe: (1) signage — was the restriction clearly posted and visible? (2) timing — does the citation time fall within the restricted hours at all? (3) factual accuracy — plate, location, vehicle description, time. (4) any applicable exception (loading, permit, emergency). Request the officer's notes and photographic evidence to test the city's proof."
+  };
+  const angles = playbook[t.type] || playbook['Other'];
+
+  // the instructions we give the AI. This is where the "understands the law" lives.
+  const prompt = `You are an expert on Los Angeles parking citation contests, helping a person write their Initial Review statement under California Vehicle Code sec. 40215. This is legitimate self-advocacy: everyone has the right to contest. Build the STRONGEST case that is fully supported by the facts they gave. Do NOT invent facts, signs, defects, or events they did not mention.
+
+LA reviewers can rule that: (1) the violation did not occur, (2) the registered owner was not responsible, or (3) there were extenuating circumstances.
+
+WINNING ANGLES FOR THIS SPECIFIC VIOLATION TYPE (${t.type||'unspecified'}):
+${angles}
+
+HOW TO PRIORITIZE — this matters:
+1. If the user gave you an AFFIRMATIVE fact that is itself a defense (e.g. actively loading/unloading, a valid permit, a broken meter, wrong plate), LEAD with it. State it plainly and confidently as the primary ground. This is far stronger than asking to see evidence.
+2. Then STACK a secondary independent ground if one is available from the playbook (e.g. signage defect, timing, or a request for the city's own records such as meter outage logs or sweeper route logs). Two independent grounds are stronger than one — the reviewer only needs to agree with one.
+3. Requests for the city's records are a real strategic tool, not filler: the city maintains meter maintenance logs, sweeper GPS/route logs, and officer photos. Requesting a SPECIFIC record that would prove the user's point is far stronger than a vague "please send me evidence."
+4. If the user gave NO affirmative facts at all, then a signage/timing challenge plus a specific evidence request is the appropriate primary approach — hold the city to its burden of proof.
+
+${t.type==='Street sweeping / cleaning' ? `MANDATORY FOR THIS STREET-SWEEPING TICKET: The citation time is ${t.time||'(unknown)'}. You MUST include a sentence that explicitly raises the posted sweeping hours and asserts that if this time falls outside the posted street-sweeping hours, the citation is invalid per LADOT's own standard (a citation written even minutes outside posted hours does not stand). Do not omit this. Do not soften it.` : ''}
+
+TONE: respectful but confident and direct. This is an assertion that the citation was improper, not a plea for a favor.
+BANNED — do not use any of these: hedging phrases ("it is difficult for me to understand", "I would appreciate", "I believe it is essential"); soft qualifiers on your own defense ("typically", "generally", "usually", "may be", "might be") — state defenses as facts, not tendencies; "not this but that" constructions; em dashes.
+Close by asserting the primary ground and requesting dismissal. Do not stack multiple grounds in the closing sentence.
+
+IMPORTANT on factual errors: a wrong plate, or a location/time error that genuinely impairs identifying the vehicle or the violation, is strong grounds. A trivial typo that does not affect vehicle identification rarely succeeds on its own — don't overstate it.
+
+THE FACTS THEY GAVE:
+- Citation #: ${t.cite}
+- Plate: ${t.plate||'(not given)'}
+- Date/time issued: ${t.date||'(not given)'} ${t.time||''}
+- Location: ${t.loc||'(not given)'}
+- Violation: ${t.viol||'(not given)'} / type: ${t.type||'(not given)'}
+- Signage or meter issue reported: ${t.sign||'(none reported)'}
+- Factual error reported: ${t.error||'(none reported)'}
+- Special circumstances reported: ${t.circ||'(none reported)'}
+
+First, internally identify the strongest angle available given their facts and the priority rules above. Then write the statement to that angle, leading with it.
+
+Return ONLY valid JSON, no markdown, in exactly this shape:
+{"angle":"one short phrase naming the strongest ground you argued","strength":"one of exactly: Strong, Moderate, or Thin","assessment":"one honest sentence telling the user how strong their case actually is and why — do not flatter them, be straight","statement":"the contest statement, first person, respectful, confident, specific, 150-220 words, ready to paste into the city's reason box","documents":["specific document or record that would strengthen THIS argument","..."],"strengthen":["a specific action the user could still take to make this case stronger, e.g. photograph the sign today, request a specific city record","..."]}`;
+
+  try{
+    const { result, model } = await generate(gemKey, groqKey, prompt);
+    render(t, result, model);
+    setStatus('');
+  }catch(err){
+    setStatus(err.message, true);
+  }finally{
+    $('go').disabled = false;
+  }
+}
+
+/* ================= THE ROUTING CHAIN =================
+   Your spec, exactly:
+     - Gemini present, Groq absent  -> use Gemini (fail if it's down)
+     - Gemini present, Groq present -> Gemini first; if overloaded, fall back to Groq
+     - Gemini absent,  Groq present -> use Groq
+     - Neither                      -> blocked earlier, before we get here
+   Permanent errors (bad key, bad model) fail immediately — no point retrying
+   or failing over, because the same request will fail the same way.
+   Only TRANSIENT errors (503 overloaded, 429 rate-limited) trigger fallback.
+   ====================================================== */
+async function generate(gemKey, groqKey, prompt){
+  if(gemKey){
+    try{
+      const result = await callGemini(gemKey, prompt);
+      return { result, model:'Gemini' };
+    }catch(err){
+      // only fall through on transient failures
+      if(!err.transient) throw err;
+      if(!groqKey) throw new Error(err.message + ' Add a Groq key as a backup, or try again shortly.');
+      setStatus('Gemini is busy. Falling back to Groq…');
+    }
+  }
+  if(groqKey){
+    const result = await callGroq(groqKey, prompt);
+    return { result, model:'Groq' };
+  }
+  throw new Error('No working AI key available.');
+}
+
+/* --- Gemini: retries transient errors, then reports back as transient --- */
+async function callGemini(key, prompt){
+  const MAX_TRIES = 3;
+  let transientMsg = '';
+
+  for(let attempt = 1; attempt <= MAX_TRIES; attempt++){
+    const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=' + encodeURIComponent(key),
+      { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          contents:[{ parts:[{ text: prompt }] }],
+          generationConfig:{ temperature:0.4, responseMimeType:'application/json' }
+        })
+      }
+    );
+
+    if(res.ok){
+      const data = await res.json();
+      return parseResult(data.candidates[0].content.parts[0].text);
+    }
+
+    if(res.status === 503 || res.status === 429){
+      transientMsg = res.status === 503 ? 'Gemini is overloaded.' : 'Gemini rate limit hit.';
+      if(attempt < MAX_TRIES){
+        setStatus(transientMsg + ' Retrying…');
+        await sleep(1000 * Math.pow(2, attempt - 1));
+        continue;
+      }
+      break;
+    }
+
+    // permanent — stop here
+    throw new Error(
+      res.status===400 ? 'Gemini key rejected — check it copied fully.' :
+      res.status===403 ? 'Gemini key not authorized. School/work Google accounts often block this — try a personal Gmail.' :
+      res.status===404 ? 'Gemini model not found — Google may have rotated model names.' :
+      'Gemini returned an error (' + res.status + ').'
+    );
+  }
+
+  const e = new Error(transientMsg);
+  e.transient = true;          // this flag is what triggers the Groq fallback
+  throw e;
+}
+
+/* --- Groq: OpenAI-style format --- */
+async function callGroq(key, prompt){
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method:'POST',
+    headers:{ 'Content-Type':'application/json', 'Authorization':'Bearer ' + key },
+    body: JSON.stringify({
+      model:'llama-3.3-70b-versatile',
+      messages:[
+        { role:'system', content:'You are a careful legal self-help assistant. Reply with ONLY valid JSON — no markdown, no code fences, no prose outside the JSON.' },
+        { role:'user', content: prompt }
+      ],
+      temperature:0.4
+    })
+  });
+
+  if(!res.ok){
+    throw new Error(
+      res.status===401 ? 'Groq key rejected — check it starts with gsk_.' :
+      res.status===429 ? 'Groq rate limit hit. Wait a minute and retry.' :
+      res.status===503 ? 'Both Gemini and Groq are busy. Try again shortly.' :
+      'Groq returned an error (' + res.status + ').'
+    );
+  }
+  const data = await res.json();
+  return parseResult(data.choices[0].message.content);
+}
+
+/* both providers can wrap JSON in code fences — strip them either way */
+function parseResult(text){
+  return JSON.parse(String(text).replace(/```json|```/g,'').trim());
+}
+
+function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+
+/* draw the results on the page */
+function render(t, r, model){
+  // honest case assessment
+  if(r.assessment){
+    $('assessText').textContent = r.assessment;
+    const pill = $('strengthPill');
+    const s = (r.strength||'').toLowerCase();
+    pill.textContent = r.strength || '';
+    const colors = { strong:['#dbeadd','#2c5138'], moderate:['#f7e6cd','#7a5010'], thin:['#f3ddd3','#8a3a17'] };
+    const c = colors[s] || ['#e8e4d8','#5a564a'];
+    pill.style.background = c[0]; pill.style.color = c[1];
+    $('assessBlock').style.display = 'block';
+  }
+
+  // facts list
+  const rows = [['Citation',t.cite],['Plate',t.plate],['Date',t.date],['Time',t.time],
+                ['Location',t.loc],['Violation',t.viol],['Fine',t.fine]].filter(x=>x[1]);
+  $('facts').innerHTML = rows.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+  window._factsCopy = rows.map(([k,v])=>`${k}: ${v}`).join('\n');
+
+  $('stmt').textContent = r.statement || '';
+  if(r.angle){
+    const a = $('angleTag');
+    a.textContent = 'Strongest ground: ' + r.angle + (model ? '  ·  written by ' + model : '');
+    a.style.display = 'block';
+  }
+  $('docs').innerHTML = (r.documents||[]).map(d=>`<li>${esc(d)}</li>`).join('') || '<li>No extra documents needed.</li>';
+
+  if(r.strengthen && r.strengthen.length){
+    $('strengthen').innerHTML = r.strengthen.map(d=>`<li>${esc(d)}</li>`).join('');
+    $('strengthenBlock').style.display = 'block';
+  }
+
+  $('out').style.display='block';
+  $('out').scrollIntoView({behavior:'smooth'});
+}
+
+/* the "open the city form" button */
+$('portal').addEventListener('click', ()=>{
+  window.open('https://prdwmq.etimspayments.com/pbw/include/la/complaintform.jsp?complainttype=6','_blank','noopener');
+});
+
+/* copy buttons */
+document.querySelectorAll('.copy').forEach(b=>{
+  b.addEventListener('click', ()=>{
+    const src = b.dataset.copy;
+    const text = src==='stmt' ? $('stmt').textContent
+               : src==='factsCopy' ? (window._factsCopy||'')
+               : '';
+    navigator.clipboard.writeText(text).then(()=>{ b.textContent='copied'; setTimeout(()=>b.textContent='copy',1200); });
+  });
+});
+
+/* small utilities */
+function setStatus(msg, isErr){ const s=$('status'); s.textContent=msg; s.className='status'+(isErr?' err':''); }
+function esc(s){ return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+</script>
+</body>
+</html>
