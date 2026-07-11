@@ -15,9 +15,21 @@
    ===================================================================== */
 
 import { statutesFor } from './corpus.js';
+import { checkRateLimit, friendlyWait } from './ratelimit.js';
 
 export default async (request) => {
   if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+
+  // Rate limit BEFORE doing any work. No point building a prompt or
+  // burning an API call for someone who's over their limit.
+  const limit = await checkRateLimit(request);
+  if (!limit.allowed) {
+    console.log('[RATELIMIT] blocked, retry in', limit.retryAfterMs, 'ms');
+    return json({
+      error: `You've used your 5 free contests. More available in about ${friendlyWait(limit.retryAfterMs)}, or add your own free key below to keep going now.`,
+      outOfQuota: true
+    }, 429);
+  }
 
   let f;
   try {

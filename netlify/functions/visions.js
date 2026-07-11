@@ -16,9 +16,20 @@
    The key comes from Netlify's environment variables. Never in code.
    ===================================================================== */
 
+import { checkRateLimit, friendlyWait } from './ratelimit.js';
+
 export default async (request) => {
   if (request.method !== 'POST') {
     return json({ error: 'Method not allowed' }, 405);
+  }
+
+  // Photo reading burns quota too, so it counts against the same limit.
+  const limit = await checkRateLimit(request);
+  if (!limit.allowed) {
+    return json({
+      error: `You've used your free reads. More available in about ${friendlyWait(limit.retryAfterMs)}, or type the ticket details in by hand.`,
+      outOfQuota: true
+    }, 429);
   }
 
   let prompt, image, mime;
