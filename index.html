@@ -151,7 +151,28 @@
   <!-- SECTION 1 — the facts off the ticket -->
   <section>
     <div class="sec-head"><span class="sec-num">01</span><h2>Your ticket</h2></div>
-    <p class="hint" style="margin-top:-6px;margin-bottom:14px">These are printed on the citation. (A future version reads them from a photo.)</p>
+
+    <!-- PHOTO UPLOAD — reads the citation and fills the fields below -->
+    <div id="dropzone" style="border:1px dashed var(--line);border-radius:var(--radius);background:var(--card);padding:22px;text-align:center;cursor:pointer;margin-bottom:16px">
+      <div id="dropIdle">
+        <div style="font-size:15px;margin-bottom:4px">Photograph your ticket and drop it here</div>
+        <div class="hint" style="margin:0">We read the details off it and fill in the fields. Or skip this and type them yourself.</div>
+      </div>
+      <div id="dropBusy" style="display:none">
+        <div style="font-size:15px">Reading your ticket…</div>
+      </div>
+      <img id="preview" style="display:none;max-width:100%;max-height:220px;border-radius:var(--radius);margin-top:12px">
+      <input type="file" id="photo" accept="image/*" capture="environment" style="display:none">
+    </div>
+
+    <!-- CITATION AUDIT — appears if the ticket is missing legally required elements -->
+    <div id="auditBlock" style="display:none;border:1px solid var(--line);border-left:4px solid var(--amber);background:var(--card);border-radius:0;padding:14px 16px;margin-bottom:16px">
+      <div style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--amber);margin-bottom:8px">Possible defects on this citation</div>
+      <ul class="check" id="auditList" style="font-size:14px"></ul>
+      <p class="hint" style="margin-bottom:0">CVC 40202(a) sets what a citation must contain. Material omissions can support dismissal. These get worked into your statement.</p>
+    </div>
+
+    <p class="hint" style="margin-top:-4px;margin-bottom:14px">Check anything the photo filled in. Correct it if it's wrong.</p>
     <div class="grid">
       <label><span class="lab">Citation number</span><input id="cite" placeholder="e.g. 1234567890" autocomplete="off"></label>
       <label><span class="lab">License plate</span><input id="plate" placeholder="e.g. 8ABC123" autocomplete="off"></label>
@@ -278,6 +299,137 @@ $('keyGroq').addEventListener('input', e => localStorage.setItem('groq_key', e.t
 
 /* ---- (B) the deadline clock: 21 days from the issue date ---- */
 $('date').addEventListener('change', updateClock);
+
+/* ================= PHOTO READING =================
+   The user photographs the ticket. We send the image to a vision model,
+   which (1) transcribes the printed fields and (2) audits the citation
+   against CVC 40202(a), which lists what a citation is legally REQUIRED
+   to contain. Material omissions can support dismissal.
+
+   We keep the image in memory (window._ticketImage) so later features
+   (cross-referencing, corpus lookup) can reuse it.
+   ================================================== */
+const dz = $('dropzone');
+dz.addEventListener('click', () => $('photo').click());
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.style.borderColor = 'var(--amber)'; });
+dz.addEventListener('dragleave', () => { dz.style.borderColor = 'var(--line)'; });
+dz.addEventListener('drop', e => {
+  e.preventDefault();
+  dz.style.borderColor = 'var(--line)';
+  if(e.dataTransfer.files[0]) handlePhoto(e.dataTransfer.files[0]);
+});
+$('photo').addEventListener('change', e => {
+  if(e.target.files[0]) handlePhoto(e.target.files[0]);
+});
+
+async function handlePhoto(file){
+  if(!file.type.startsWith('image/')){ setStatus('That file is not an image.', true); return; }
+  if(file.size > 6 * 1024 * 1024){ setStatus('That image is too large — try a smaller photo.', true); return; }
+
+  // show a preview immediately so it feels responsive
+  const dataUrl = await fileToDataUrl(file);
+  $('preview').src = dataUrl;
+  $('preview').style.display = 'block';
+  $('dropIdle').style.display = 'none';
+  $('dropBusy').style.display = 'block';
+  setStatus('');
+
+  // keep the image around — later features (search, corpus) will reuse it
+  window._ticketImage = { dataUrl, base64: dataUrl.split(',')[1], mime: file.type };
+
+  try{
+    const read = await readTicket(window._ticketImage);
+    fillFields(read);
+    showAudit(read.defects || []);
+    setStatus('Ticket read. Check the fields below and correct anything wrong.');
+  }catch(err){
+    setStatus('Could not read the ticket: ' + err.message + ' You can still type the details in.', true);
+  }finally{
+    $('dropBusy').style.display = 'none';
+    $('dropIdle').style.display = 'block';
+  }
+}
+
+/* Ask the vision model to transcribe AND audit the citation. */
+async function readTicket(img){
+  const prompt = `You are reading a photograph of a California (City of Los Angeles) parking citation.
+
+TASK 1 — TRANSCRIBE. Read these fields exactly as printed. If a field is genuinely not present or illegible, use null. Do NOT guess or invent values.
+- citation number
+- license plate
+- date issued (format YYYY-MM-DD)
+- time issued (24h format HH:MM)
+- location / address where issued
+- violation description
+- violation code section (e.g. LAMC 88.13 or a CVC section)
+- fine amount
+- vehicle make/model/color if shown
+- registration expiration if shown
+- last 4 of VIN if shown
+
+TASK 2 — AUDIT. California Vehicle Code section 40202(a) REQUIRES a parking citation to contain: the violation including a reference to the specific code section or local ordinance violated; the date; the approximate time; the location where the violation occurred; a printed statement that payment is due within 21 calendar days of issuance; the procedure to contest; the vehicle license number and registration expiration date IF VISIBLE on the vehicle; and the last four digits of the VIN IF READABLE.
+
+Material omissions of these required elements can support dismissal. List ONLY defects you can actually see in this image — a required element that is genuinely absent, blank, illegible, or internally contradictory (e.g. a time that conflicts with the violation, an obviously wrong location). Do NOT speculate. Do NOT list a defect merely because you cannot read the photo well; if the image is unclear, say so in "imageQuality" instead. If there are no visible defects, return an empty array.
+
+Return ONLY valid JSON:
+{"citation":null,"plate":null,"date":null,"time":null,"location":null,"violation":null,"code":null,"fine":null,"vehicle":null,"regExp":null,"vin4":null,"defects":["short description of a specific missing or defective required element"],"imageQuality":"clear | partially legible | poor"}`;
+
+  const res = await fetch('/.netlify/functions/vision', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ prompt, image: img.base64, mime: img.mime })
+  });
+
+  if(res.status === 429) throw new Error('Free usage is used up for now.');
+  if(!res.ok) throw new Error('server error ' + res.status);
+
+  const data = await res.json();
+  return data.result;
+}
+
+/* Fill a field ONLY if the model found something AND the box is still empty.
+   Never overwrite what the user typed themselves. */
+function fillFields(r){
+  const map = {
+    cite: r.citation, plate: r.plate, date: r.date, time: r.time,
+    loc: r.location, viol: r.violation, fine: r.fine
+  };
+  for(const [id, val] of Object.entries(map)){
+    const el = $(id);
+    if(val && el && !el.value) el.value = val;
+  }
+  if(r.date) updateClock();
+
+  // try to auto-select the ticket type from the violation text
+  const v = (r.violation || '').toLowerCase();
+  const guess =
+    /sweep|clean/.test(v)        ? 'Street sweeping / cleaning' :
+    /meter/.test(v)              ? 'Expired meter' :
+    /permit/.test(v)             ? 'No parking permit / permit zone' :
+    /red|loading/.test(v)        ? 'Red zone / loading zone' :
+    /time limit|overtime/.test(v)? 'Time limit exceeded' :
+    /registration|tab/.test(v)   ? 'Expired registration' : '';
+  if(guess && !$('qType').value) $('qType').value = guess;
+
+  // remember the extras the form has no box for — they still feed the argument
+  window._ticketExtras = { code:r.code, vehicle:r.vehicle, regExp:r.regExp, vin4:r.vin4, imageQuality:r.imageQuality };
+}
+
+function showAudit(defects){
+  window._defects = defects;
+  if(!defects || !defects.length) return;
+  $('auditList').innerHTML = defects.map(d => `<li>${esc(d)}</li>`).join('');
+  $('auditBlock').style.display = 'block';
+}
+
+function fileToDataUrl(file){
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(new Error('could not read file'));
+    r.readAsDataURL(file);
+  });
+}
 function updateClock(){
   const v = $('date').value;
   if(!v){ $('clock').style.display='none'; return; }
@@ -359,6 +511,14 @@ BANNED — do not use any of these: hedging phrases ("it is difficult for me to 
 Close by asserting the primary ground and requesting dismissal. Do not stack multiple grounds in the closing sentence.
 
 IMPORTANT on factual errors: a wrong plate, or a location/time error that genuinely impairs identifying the vehicle or the violation, is strong grounds. A trivial typo that does not affect vehicle identification rarely succeeds on its own — don't overstate it.
+
+${(window._defects && window._defects.length) ? `CITATION DEFECTS DETECTED FROM THE TICKET PHOTO — these are elements CVC 40202(a) REQUIRES a citation to contain, and they appear to be missing or defective on this ticket:
+${window._defects.map(d => '- ' + d).join('\n')}
+Raise these. Material omission of a required element under CVC 40202(a) can support dismissal. Cite the statute by name. Argue the citation is facially defective. Treat this as a STRONG independent ground and stack it with the user's factual defense.` : ''}
+
+${window._ticketExtras && window._ticketExtras.code ? `Code section cited on the ticket: ${window._ticketExtras.code}` : ''}
+
+Also worth knowing: CVC 21351 requires local authorities to erect traffic control devices conforming to the MUTCD before a parking restriction is enforceable. If signage was missing, obscured, or non-conforming, that statute strengthens the signage argument — cite it.
 
 THE FACTS THEY GAVE:
 - Citation #: ${t.cite}
