@@ -690,7 +690,6 @@ function render(t, r, model){
     a.textContent = 'Strongest ground: ' + r.angle + auth + (model ? '  ·  ' + model : '');
     a.style.display = 'block';
   }
-  $('docs').innerHTML = (r.documents||[]).map(d=>`<li>${esc(d)}</li>`).join('') || '<li>No extra documents needed.</li>';
 
   const strengthenList = asList(r.strengthen);
   if(strengthenList.length){
