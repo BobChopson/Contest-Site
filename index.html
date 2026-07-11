@@ -138,8 +138,8 @@
 
   <header>
     <div class="eyebrow">City of Los Angeles · Initial Review · self-help</div>
-    <h1>Contest the ticket.</h1>
-    <p class="sub">It's your right to fight it. This builds your strongest honest case, then walks you to the city's form.</p>
+    <h1>Fight Your Ticket.</h1>
+    <p class="sub">It's your right to fight. Build your strongest case, then submit your initial review to the City of Los Angeles.</p>
   </header>
 
   <!-- DEADLINE BANNER — appears once a date is entered -->
@@ -260,13 +260,8 @@
       <div class="statement" id="stmt"></div>
     </div>
 
-    <div class="block">
-      <h3>Bring these documents</h3>
-      <ul class="check" id="docs"></ul>
-    </div>
-
     <div class="block" id="strengthenBlock" style="display:none">
-      <h3>Make it stronger before you file</h3>
+      <h3>Consider adding to initial review</h3>
       <ul class="check" id="strengthen"></ul>
     </div>
 
@@ -469,18 +464,74 @@ async function run(){
     error:$('qError').value.trim(), circ:$('qCirc').value.trim()
   };
 
-  // The server now owns the law and builds the prompt. The browser just
-  // sends the FACTS. This is the important architectural change: legal
-  // knowledge lives in one place (corpus.js), versioned, on the server.
-  const facts = {
-    cite: t.cite, plate: t.plate, date: t.date, time: t.time,
-    loc: t.loc, viol: t.viol, fine: t.fine, type: t.type,
-    sign: t.sign, error: t.error, circ: t.circ,
-    defects: window._defects || []
+  // KNOWLEDGE BASE: the real, LA-specific winning angles per violation type.
+  // This is what makes the argument sharp instead of generic — the model
+  // reasons from these actual grounds, not vague general knowledge.
+  const playbook = {
+    'Expired meter':
+      "LA observes an official meter grace period — a citation for a meter expired by only a few minutes may be dismissed on that basis alone; if the gap was small, raise it. If the meter was broken, jammed, blank-screened, rejected coins/card, or displayed an error, that is a strong affirmative ground: the city cannot cite for failure to pay a meter that could not accept payment. Reporting the malfunction to 311 creates an official record — if the user did this, it is powerful; if not, it is still worth requesting the city's meter maintenance and outage log for that meter on that date, which the city maintains. LAMC 88.13 governs meters. Also: if no alternative payment method was available (no nearby working meter, no functioning app or kiosk), say so.",
+    'Street sweeping / cleaning':
+      "TIMING IS THE STRONGEST ANGLE: a street-sweeping citation written even minutes outside the posted hours is invalid. LADOT's own published example: sweeping hours 7-9am Tuesday, citation written at 9:04am, citation found INVALID. Always test the citation time against posted hours. SECOND: signage. Signs must be clearly posted and visible to a reasonable driver — obscured by tree growth, bent, faded, missing, or too far from the space are all grounds. Temporary restrictions generally require 72 hours advance posting. THIRD: if sweeping had already occurred on that block before the citation, or the sweeper never came, the purpose of the restriction was not frustrated — request the sweeper's route or GPS log for that date, which the city maintains. FOURTH: active loading or unloading may be an applicable exception.",
+    'No parking permit / permit zone':
+      "If the user held a valid permit at the time, the violation did not occur — a permit that was valid but not visible, fell from the mirror, or was overlooked by the officer should be dismissed on proof of the permit. Provide the permit number and issuance date. If permit-zone signage was missing, unclear, or did not clearly delineate the zone boundary at the space in question, that is independent grounds. Also check whether the citation time falls within the permit-restriction hours at all — many permit zones are only in effect certain hours.",
+    'Red zone / loading zone':
+      "Active loading or unloading is a recognized exception in many loading zones — if the user was actively engaged in loading or unloading passengers or goods, assert this directly as the primary ground. Check the curb: faded, chipped, or ambiguous red paint, or a zone with no posted sign designating it, undercuts the notice a driver is entitled to. If the zone was not clearly marked at the specific space, a reasonable driver could not have known. Request the officer's photos showing the curb condition and signage at the time.",
+    'Time limit exceeded':
+      "The city bears the burden of proving the vehicle exceeded the limit. Challenge the reliability of the officer's timing evidence — chalk marks are easily disturbed, and a timestamped photo is the only reliable proof. Request the officer's timing notes and both photos (initial marking and citation). Check whether time-limit signage was clearly posted and visible at the space. If the user moved the vehicle and returned, the vehicle was not continuously parked and the violation did not occur.",
+    'Expired registration':
+      "If registration was valid at citation time — renewal processed, payment made, tags in the mail, or DMV records showing current registration — the violation did not occur, and DMV documentation is usually dispositive. Attach the DMV record or renewal receipt showing registration status on the citation date. If renewal payment was submitted before the citation but DMV processing lagged, that good-faith renewal plus processing delay is an extenuating circumstance.",
+    'Other':
+      "Apply the general LA grounds: the violation did not occur, the registered owner was not responsible, or extenuating circumstances existed. Systematically probe: (1) signage — was the restriction clearly posted and visible? (2) timing — does the citation time fall within the restricted hours at all? (3) factual accuracy — plate, location, vehicle description, time. (4) any applicable exception (loading, permit, emergency). Request the officer's notes and photographic evidence to test the city's proof."
   };
+  const angles = playbook[t.type] || playbook['Other'];
+
+  // the instructions we give the AI. This is where the "understands the law" lives.
+  const prompt = `You are an expert on Los Angeles parking citation contests, helping a person write their Initial Review statement under California Vehicle Code sec. 40215. This is legitimate self-advocacy: everyone has the right to contest. Build the STRONGEST case that is fully supported by the facts they gave. Do NOT invent facts, signs, defects, or events they did not mention.
+
+LA reviewers can rule that: (1) the violation did not occur, (2) the registered owner was not responsible, or (3) there were extenuating circumstances.
+
+WINNING ANGLES FOR THIS SPECIFIC VIOLATION TYPE (${t.type||'unspecified'}):
+${angles}
+
+HOW TO PRIORITIZE — this matters:
+1. If the user gave you an AFFIRMATIVE fact that is itself a defense (e.g. actively loading/unloading, a valid permit, a broken meter, wrong plate), LEAD with it. State it plainly and confidently as the primary ground. This is far stronger than asking to see evidence.
+2. Then STACK a secondary independent ground if one is available from the playbook (e.g. signage defect, timing, or a request for the city's own records such as meter outage logs or sweeper route logs). Two independent grounds are stronger than one — the reviewer only needs to agree with one.
+3. Requests for the city's records are a real strategic tool, not filler: the city maintains meter maintenance logs, sweeper GPS/route logs, and officer photos. Requesting a SPECIFIC record that would prove the user's point is far stronger than a vague "please send me evidence."
+4. If the user gave NO affirmative facts at all, then a signage/timing challenge plus a specific evidence request is the appropriate primary approach — hold the city to its burden of proof.
+
+${t.type==='Street sweeping / cleaning' ? `MANDATORY FOR THIS STREET-SWEEPING TICKET: The citation time is ${t.time||'(unknown)'}. You MUST include a sentence that explicitly raises the posted sweeping hours and asserts that if this time falls outside the posted street-sweeping hours, the citation is invalid per LADOT's own standard (a citation written even minutes outside posted hours does not stand). Do not omit this. Do not soften it.` : ''}
+
+TONE: respectful but confident and direct. This is an assertion that the citation was improper, not a plea for a favor.
+BANNED — do not use any of these: hedging phrases ("it is difficult for me to understand", "I would appreciate", "I believe it is essential"); soft qualifiers on your own defense ("typically", "generally", "usually", "may be", "might be") — state defenses as facts, not tendencies; "not this but that" constructions; em dashes.
+Close by asserting the primary ground and requesting dismissal. Do not stack multiple grounds in the closing sentence.
+
+IMPORTANT on factual errors: a wrong plate, or a location/time error that genuinely impairs identifying the vehicle or the violation, is strong grounds. A trivial typo that does not affect vehicle identification rarely succeeds on its own — don't overstate it.
+
+${(window._defects && window._defects.length) ? `CITATION DEFECTS DETECTED FROM THE TICKET PHOTO — these are elements CVC 40202(a) REQUIRES a citation to contain, and they appear to be missing or defective on this ticket:
+${window._defects.map(d => '- ' + d).join('\n')}
+Raise these. Material omission of a required element under CVC 40202(a) can support dismissal. Cite the statute by name. Argue the citation is facially defective. Treat this as a STRONG independent ground and stack it with the user's factual defense.` : ''}
+
+${window._ticketExtras && window._ticketExtras.code ? `Code section cited on the ticket: ${window._ticketExtras.code}` : ''}
+
+Also worth knowing: CVC 21351 requires local authorities to erect traffic control devices conforming to the MUTCD before a parking restriction is enforceable. If signage was missing, obscured, or non-conforming, that statute strengthens the signage argument — cite it.
+
+THE FACTS THEY GAVE:
+- Citation #: ${t.cite}
+- Plate: ${t.plate||'(not given)'}
+- Date/time issued: ${t.date||'(not given)'} ${t.time||''}
+- Location: ${t.loc||'(not given)'}
+- Violation: ${t.viol||'(not given)'} / type: ${t.type||'(not given)'}
+- Signage or meter issue reported: ${t.sign||'(none reported)'}
+- Factual error reported: ${t.error||'(none reported)'}
+- Special circumstances reported: ${t.circ||'(none reported)'}
+
+First, internally identify the strongest angle available given their facts and the priority rules above. Then write the statement to that angle, leading with it.
+
+Return ONLY valid JSON, no markdown, in exactly this shape:
+{"angle":"one short phrase naming the strongest ground you argued","strength":"one of exactly: Strong, Moderate, or Thin","assessment":"one honest sentence telling the user how strong their case actually is and why — do not flatter them, be straight","statement":"the contest statement, first person, respectful, confident, specific, 150-220 words, ready to paste into the city's reason box","documents":["specific document or record that would strengthen THIS argument","..."],"strengthen":["a specific action the user could still take to make this case stronger, e.g. photograph the sign today, request a specific city record","..."]}`;
 
   try{
-    const { result, model } = await generate(facts);
+    const { result, model } = await generate(prompt);
     render(t, result, model);
     setStatus('');
   }catch(err){
@@ -495,32 +546,33 @@ async function run(){
 }
 
 /* ================= THE ROUTING CHAIN =================
-   1. Ask OUR server. It holds the keys AND the statute corpus, and it
-      assembles the prompt. Visitors need no key at all.
-   2. If the server says free quota is used up (429), reveal the key
+   1. Try OUR server first. Visitors need no key at all — the server holds
+      the keys, invisible to the browser. This is the normal path.
+   2. If the server says the free quota is used up (429), we reveal the key
       fields and invite the visitor to bring their own.
-   3. With their own key, the browser calls the provider directly.
-      NOTE: that path cannot reach the corpus (the law lives on the
-      server), so it uses a lighter prompt. Slightly weaker, but it
-      keeps the app working rather than dead.
+   3. If they've supplied a key, the browser calls the provider directly,
+      bypassing our server entirely (and our quota).
    ====================================================== */
-async function generate(facts){
+async function generate(prompt){
   const gemKey  = ($('key').value || '').trim();
   const groqKey = ($('keyGroq').value || '').trim();
 
+  // If the visitor has already supplied their own key, use it and skip our server.
   if(gemKey || groqKey){
-    return await generateWithOwnKey(gemKey, groqKey, facts);
+    return await generateWithOwnKey(gemKey, groqKey, prompt);
   }
 
+  // Normal path: ask our own server.
   let res;
   try{
     res = await fetch('/.netlify/functions/generate', {
       method:'POST',
       headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify(facts)
+      body: JSON.stringify({ prompt })
     });
   }catch{
-    throw new Error('Could not reach the server. Check your connection.');
+    const e = new Error('Could not reach the server. Check your connection.');
+    throw e;
   }
 
   if(res.ok){
@@ -528,6 +580,7 @@ async function generate(facts){
     return { result: data.result, model: data.model };
   }
 
+  // 429 = our free usage is exhausted (or providers are down). Offer BYOK.
   if(res.status === 429){
     const e = new Error('Free usage is used up for now. Add your own free key below to keep going.');
     e.needsKey = true;
@@ -537,15 +590,15 @@ async function generate(facts){
   throw new Error('The server returned an error (' + res.status + '). Try again shortly.');
 }
 
-/* ---- BYOK path: browser calls the provider directly. ---- */
-async function generateWithOwnKey(gemKey, groqKey, facts){
-  const prompt = fallbackPrompt(facts);
+/* ---- BYOK path: browser calls the provider directly with the visitor's key ---- */
+async function generateWithOwnKey(gemKey, groqKey, prompt){
   if(gemKey){
     try{
       const result = await callGemini(gemKey, prompt);
       return { result, model:'Gemini (your key)' };
     }catch(err){
-      if(!err.transient || !groqKey) throw err;
+      if(!err.transient) throw err;
+      if(!groqKey) throw err;
       setStatus('Gemini is busy. Falling back to Groq…');
     }
   }
@@ -554,39 +607,6 @@ async function generateWithOwnKey(gemKey, groqKey, facts){
     return { result, model:'Groq (your key)' };
   }
   throw new Error('No working key available.');
-}
-
-/* A lighter prompt for the BYOK path. The full statute corpus lives on the
-   server, so this version cites sections by number without quoting them. */
-function fallbackPrompt(f){
-  const defects = (f.defects && f.defects.length)
-    ? `\nCITATION DEFECTS SEEN ON THE TICKET PHOTO (CVC 40202(a) requires these elements):\n${f.defects.map(d=>'- '+d).join('\n')}\nRaise these. A material omission of a required element supports dismissal, and 40202(a) makes the citation prima facie evidence, so its defects attack the city's only proof.`
-    : '';
-
-  return `You are an expert on Los Angeles parking citation contests, helping a person write an Initial Review statement under California Vehicle Code section 40215.
-
-40215(a) gives the reviewer three grounds: the violation did not occur; the registered owner was not responsible; or extenuating circumstances make dismissal appropriate in the interest of justice. Frame the argument to land on one.
-CVC 40202(a) lists what a citation must contain and makes it prima facie evidence of the facts in it.
-CVC 21351 requires conforming, properly erected signage before a restriction is enforceable.
-
-Cite sections by NUMBER. Do NOT invent or quote statutory language you are not certain of.
-Build the strongest case supported by the facts given. Do NOT invent facts.
-Lead with any affirmative defense the user actually reported. Stack a second independent ground. Demand specific city records (meter outage logs, sweeper route logs, officer photos).
-Tone: confident and direct. No hedging, no soft qualifiers ("typically", "generally"), no em dashes.
-${defects}
-
-THE FACTS:
-- Citation #: ${f.cite}
-- Plate: ${f.plate||'(not given)'}
-- Date/time: ${f.date||'(not given)'} ${f.time||''}
-- Location: ${f.loc||'(not given)'}
-- Violation: ${f.viol||'(not given)'} / type: ${f.type||'(not given)'}
-- Signage or meter issue: ${f.sign||'(none reported)'}
-- Factual error: ${f.error||'(none reported)'}
-- Special circumstances: ${f.circ||'(none reported)'}
-
-Return ONLY valid JSON:
-{"angle":"strongest ground argued","strength":"Strong, Moderate, or Thin","assessment":"one honest sentence, do not flatter","statement":"the statement, first person, 160-240 words","documents":["specific document"],"strengthen":["specific action"],"authorities":["section numbers relied on"]}`;
 }
 
 /* --- Gemini: retries transient errors, then reports back as transient --- */
@@ -691,8 +711,7 @@ function render(t, r, model){
   $('stmt').textContent = r.statement || '';
   if(r.angle){
     const a = $('angleTag');
-    const auth = (r.authorities && r.authorities.length) ? '  ·  ' + r.authorities.join(', ') : '';
-    a.textContent = 'Strongest ground: ' + r.angle + auth + (model ? '  ·  ' + model : '');
+    a.textContent = 'Strongest ground: ' + r.angle + (model ? '  ·  written by ' + model : '');
     a.style.display = 'block';
   }
   $('docs').innerHTML = (r.documents||[]).map(d=>`<li>${esc(d)}</li>`).join('') || '<li>No extra documents needed.</li>';
