@@ -138,8 +138,8 @@
 
   <header>
     <div class="eyebrow">City of Los Angeles · Initial Review · self-help</div>
-    <h1>Fight Your Ticket.</h1>
-    <p class="sub">It's your right to fight it. We help build your case and submit your contest to the City of Los Angeles.</p>
+    <h1>Contest the ticket.</h1>
+    <p class="sub">It's your right to fight it. This builds your strongest honest case, then walks you to the city's form.</p>
   </header>
 
   <!-- DEADLINE BANNER — appears once a date is entered -->
@@ -198,20 +198,22 @@
     </label>
   </section>
 
-  <!-- BYOK — the user's own free keys. Either one works; both gives you failover. -->
-  <div class="keybox">
-    <div style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:#b9b3a2;margin-bottom:12px">Your AI keys — add either, or both for failover</div>
+  <!-- BYOK fallback — HIDDEN by default. Only appears if the free server
+       quota runs out, so ordinary visitors never see or need a key. -->
+  <div class="keybox" id="keybox" style="display:none">
+    <div style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:#b9b3a2;margin-bottom:12px">Keep going with your own free key</div>
+    <p class="hint" style="margin-top:0;margin-bottom:14px">Free usage is used up for now. Add your own free key and the app will keep working. It stays on your device and goes straight to the provider.</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <label>
-        <span class="lab">Gemini key (primary)</span>
+        <span class="lab">Gemini key</span>
         <input id="key" type="password" placeholder="Google AI Studio key" autocomplete="off">
       </label>
       <label>
-        <span class="lab">Groq key (backup)</span>
+        <span class="lab">Groq key</span>
         <input id="keyGroq" type="password" placeholder="Starts with gsk_" autocomplete="off">
       </label>
     </div>
-    <p class="hint">Free keys: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a> (use a personal Gmail — school accounts often block key creation) · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a>. Add both and the app falls back to Groq when Gemini is overloaded. Keys stay on this device.</p>
+    <p class="hint">Get one free: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a> (use a personal Gmail) · <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a></p>
   </div>
 
   <div class="btn-row">
@@ -301,11 +303,7 @@ function updateClock(){
 $('go').addEventListener('click', run);
 
 async function run(){
-  const gemKey  = $('key').value.trim();
-  const groqKey = $('keyGroq').value.trim();
   const cite = $('cite').value.trim();
-
-  if(!gemKey && !groqKey){ setStatus('Add at least one free key — Gemini or Groq (links above).', true); return; }
   if(!cite){ setStatus('Add at least your citation number so the statement is complete.', true); return; }
 
   setStatus('Building your case…');
@@ -378,43 +376,82 @@ Return ONLY valid JSON, no markdown, in exactly this shape:
 {"angle":"one short phrase naming the strongest ground you argued","strength":"one of exactly: Strong, Moderate, or Thin","assessment":"one honest sentence telling the user how strong their case actually is and why — do not flatter them, be straight","statement":"the contest statement, first person, respectful, confident, specific, 150-220 words, ready to paste into the city's reason box","documents":["specific document or record that would strengthen THIS argument","..."],"strengthen":["a specific action the user could still take to make this case stronger, e.g. photograph the sign today, request a specific city record","..."]}`;
 
   try{
-    const { result, model } = await generate(gemKey, groqKey, prompt);
+    const { result, model } = await generate(prompt);
     render(t, result, model);
     setStatus('');
   }catch(err){
     setStatus(err.message, true);
+    if(err.needsKey){
+      $('keybox').style.display = 'block';
+      $('keybox').scrollIntoView({behavior:'smooth'});
+    }
   }finally{
     $('go').disabled = false;
   }
 }
 
 /* ================= THE ROUTING CHAIN =================
-   Your spec, exactly:
-     - Gemini present, Groq absent  -> use Gemini (fail if it's down)
-     - Gemini present, Groq present -> Gemini first; if overloaded, fall back to Groq
-     - Gemini absent,  Groq present -> use Groq
-     - Neither                      -> blocked earlier, before we get here
-   Permanent errors (bad key, bad model) fail immediately — no point retrying
-   or failing over, because the same request will fail the same way.
-   Only TRANSIENT errors (503 overloaded, 429 rate-limited) trigger fallback.
+   1. Try OUR server first. Visitors need no key at all — the server holds
+      the keys, invisible to the browser. This is the normal path.
+   2. If the server says the free quota is used up (429), we reveal the key
+      fields and invite the visitor to bring their own.
+   3. If they've supplied a key, the browser calls the provider directly,
+      bypassing our server entirely (and our quota).
    ====================================================== */
-async function generate(gemKey, groqKey, prompt){
+async function generate(prompt){
+  const gemKey  = ($('key').value || '').trim();
+  const groqKey = ($('keyGroq').value || '').trim();
+
+  // If the visitor has already supplied their own key, use it and skip our server.
+  if(gemKey || groqKey){
+    return await generateWithOwnKey(gemKey, groqKey, prompt);
+  }
+
+  // Normal path: ask our own server.
+  let res;
+  try{
+    res = await fetch('/.netlify/functions/generate', {
+      method:'POST',
+      headers:{ 'Content-Type':'application/json' },
+      body: JSON.stringify({ prompt })
+    });
+  }catch{
+    const e = new Error('Could not reach the server. Check your connection.');
+    throw e;
+  }
+
+  if(res.ok){
+    const data = await res.json();
+    return { result: data.result, model: data.model };
+  }
+
+  // 429 = our free usage is exhausted (or providers are down). Offer BYOK.
+  if(res.status === 429){
+    const e = new Error('Free usage is used up for now. Add your own free key below to keep going.');
+    e.needsKey = true;
+    throw e;
+  }
+
+  throw new Error('The server returned an error (' + res.status + '). Try again shortly.');
+}
+
+/* ---- BYOK path: browser calls the provider directly with the visitor's key ---- */
+async function generateWithOwnKey(gemKey, groqKey, prompt){
   if(gemKey){
     try{
       const result = await callGemini(gemKey, prompt);
-      return { result, model:'Gemini' };
+      return { result, model:'Gemini (your key)' };
     }catch(err){
-      // only fall through on transient failures
       if(!err.transient) throw err;
-      if(!groqKey) throw new Error(err.message + ' Add a Groq key as a backup, or try again shortly.');
+      if(!groqKey) throw err;
       setStatus('Gemini is busy. Falling back to Groq…');
     }
   }
   if(groqKey){
     const result = await callGroq(groqKey, prompt);
-    return { result, model:'Groq' };
+    return { result, model:'Groq (your key)' };
   }
-  throw new Error('No working AI key available.');
+  throw new Error('No working key available.');
 }
 
 /* --- Gemini: retries transient errors, then reports back as transient --- */
