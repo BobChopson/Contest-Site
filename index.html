@@ -265,6 +265,13 @@
       <ul class="check" id="strengthen"></ul>
     </div>
 
+     <div class="block" id="suppBlock" style="display:none">
+      <h3>Supplemental information <span id="suppBusy" style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:400">searching…</span></h3>
+      <p class="hint" style="margin-top:0">Found online. Leads for you to evaluate, not established facts. Nothing here is in your statement unless you put it there.</p>
+      <div id="suppList"></div>
+      <div id="suppSources" style="margin-top:12px"></div>
+    </div>
+
     <div class="btn-row" style="display:flex;gap:12px;flex-wrap:wrap">
       <button class="btn" id="portal">Open the LA contest form ↗</button>
       <span class="hint" style="align-self:center">Opens in a new tab. Paste your statement into the reason box.</span>
@@ -477,6 +484,7 @@ async function run(){
   try{
     const { result, model } = await generate(facts);
     render(t, result, model);
+    researchSupplemental(facts);
     setStatus('');
   }catch(err){
     setStatus(err.message, true);
@@ -716,6 +724,56 @@ document.querySelectorAll('.copy').forEach(b=>{
     navigator.clipboard.writeText(text).then(()=>{ b.textContent='copied'; setTimeout(()=>b.textContent='copy',1200); });
   });
 });
+
+/* Search runs SEPARATELY, after the statement is already on screen.
+   If it's slow, fails, or finds nothing, the app is unaffected.
+   Findings are LEADS for the user to judge — never auto-inserted. */
+async function researchSupplemental(facts){
+  const block = $('suppBlock');
+  block.style.display = 'block';
+  $('suppBusy').style.display = 'inline';
+  $('suppList').innerHTML = '';
+  $('suppSources').innerHTML = '';
+
+  try{
+    const res = await fetch('/.netlify/functions/research', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(facts)
+    });
+    if(!res.ok) throw new Error('search unavailable');
+    const data = await res.json();
+
+    const findings = asList(data.findings).filter(f => f && f.label);
+    if(!findings.length){
+      $('suppList').innerHTML = '<p class="hint" style="margin:0">Nothing useful turned up for this one.</p>';
+    } else {
+      $('suppList').innerHTML = findings.map(f => {
+        const conf = (f.confidence||'').toLowerCase();
+        const col = conf==='high' ? 'var(--good)' : conf==='low' ? 'var(--amber)' : 'var(--muted)';
+        const verify = f.verify ? `<div class="hint" style="margin:6px 0 0">Verify: ${esc(f.verify)}</div>` : '';
+        return `<div style="padding:12px 0;border-bottom:1px solid var(--line)">
+          <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline">
+            <strong style="font-size:15px">${esc(f.label)}</strong>
+            <span style="font-family:'SFMono-Regular',ui-monospace,Menlo,Consolas,monospace;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:${col};white-space:nowrap">${esc(f.confidence||'')}</span>
+          </div>
+          <div style="font-size:14px;margin-top:4px">${esc(f.detail||'')}</div>
+          ${verify}
+        </div>`;
+      }).join('');
+    }
+
+    const sources = asList(data.sources).filter(s => s && s.uri);
+    if(sources.length){
+      $('suppSources').innerHTML = '<div class="hint" style="margin-bottom:6px">Sources</div>' +
+        sources.map(s => `<div style="font-size:13px"><a href="${esc(s.uri)}" target="_blank" rel="noopener" style="color:var(--amber)">${esc(s.title||s.uri)}</a></div>`).join('');
+    }
+  }catch{
+    $('suppList').innerHTML = '<p class="hint" style="margin:0">Couldn\'t search right now. Your statement is unaffected.</p>';
+  }finally{
+    $('suppBusy').style.display = 'none';
+  }
+}
 
 /* The model is TOLD to return arrays, but models don't always comply.
    Sometimes you get a bare string, sometimes null, sometimes an object.
