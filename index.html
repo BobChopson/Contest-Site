@@ -686,14 +686,15 @@ function render(t, r, model){
   $('stmt').textContent = r.statement || '';
   if(r.angle){
     const a = $('angleTag');
-    const auth = (r.authorities && r.authorities.length) ? '  ·  ' + r.authorities.join(', ') : '';
+    const auth = asList(r.authorities).length ? '  ·  ' + asList(r.authorities).join(', ') : '';
     a.textContent = 'Strongest ground: ' + r.angle + auth + (model ? '  ·  ' + model : '');
     a.style.display = 'block';
   }
   $('docs').innerHTML = (r.documents||[]).map(d=>`<li>${esc(d)}</li>`).join('') || '<li>No extra documents needed.</li>';
 
-  if(r.strengthen && r.strengthen.length){
-    $('strengthen').innerHTML = r.strengthen.map(d=>`<li>${esc(d)}</li>`).join('');
+  const strengthenList = asList(r.strengthen);
+  if(strengthenList.length){
+    $('strengthen').innerHTML = strengthenList.map(d=>`<li>${esc(d)}</li>`).join('');
     $('strengthenBlock').style.display = 'block';
   }
 
@@ -716,6 +717,16 @@ document.querySelectorAll('.copy').forEach(b=>{
     navigator.clipboard.writeText(text).then(()=>{ b.textContent='copied'; setTimeout(()=>b.textContent='copy',1200); });
   });
 });
+
+/* The model is TOLD to return arrays, but models don't always comply.
+   Sometimes you get a bare string, sometimes null, sometimes an object.
+   Never trust the shape of model output. Coerce it and move on. */
+function asList(v){
+  if(Array.isArray(v)) return v.filter(Boolean);
+  if(typeof v === 'string' && v.trim()) return [v.trim()];
+  if(v && typeof v === 'object') return Object.values(v).filter(x => typeof x === 'string');
+  return [];
+}
 
 /* small utilities */
 function setStatus(msg, isErr){ const s=$('status'); s.textContent=msg; s.className='status'+(isErr?' err':''); }
