@@ -1,46 +1,35 @@
 /* =====================================================================
    THE SERVER FUNCTION  —  netlify/functions/generate.js
    =====================================================================
-   This code does NOT run in the visitor's browser. It runs on Netlify's
-   servers. That is the whole point: your API keys live here, where no
-   visitor can see them.
+   Runs on Netlify's servers, not in the browser. Two jobs:
 
-   The flow:
-     browser  ->  this function  ->  Gemini (or Groq)  ->  back to browser
+     1. Hold the API keys (invisible to visitors)
+     2. ASSEMBLE THE PROMPT from the statute corpus
 
-   Your keys are NOT written in this file. They come from Netlify's
-   environment variables (set in the Netlify dashboard). Never paste a
-   real key into code you push to GitHub — it would be public.
-
-   It returns HTTP 429 when your free quota is exhausted, which is the
-   signal the front-end uses to say "add your own key to keep going."
+   Job 2 is new and important. The browser now sends only the FACTS.
+   The server pulls the relevant statutes out of corpus.js and builds
+   the full prompt around them. That means:
+     - the legal knowledge lives in one place, versioned, on the server
+     - the browser cannot tamper with the law
+     - updating a statute updates every future contest instantly
    ===================================================================== */
 
-export default async (request) => {
-  // only accept POST
-  if (request.method !== 'POST') {
-    return json({ error: 'Method not allowed' }, 405);
-  }
+import { statutesFor } from './corpus.js';
 
-  let prompt;
+export default async (request) => {
+  if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+
+  let f;
   try {
-    const body = await request.json();
-    prompt = body.prompt;
+    f = await request.json();
   } catch {
     return json({ error: 'Bad request' }, 400);
   }
 
-  if (!prompt || typeof prompt !== 'string') {
-    return json({ error: 'Missing prompt' }, 400);
-  }
+  if (!f || !f.cite) return json({ error: 'Missing citation number' }, 400);
 
-  // Guard against abuse: cap prompt size so nobody can send a novel
-  // and burn your quota in one call.
-  if (prompt.length > 8000) {
-    return json({ error: 'Prompt too long' }, 400);
-  }
+  const prompt = buildPrompt(f);
 
-  // Keys come from Netlify environment variables, never from the code.
   const GEMINI_KEY = process.env.GEMINI_API_KEY;
   const GROQ_KEY   = process.env.GROQ_API_KEY;
 
@@ -48,27 +37,101 @@ export default async (request) => {
     return json({ error: 'No server keys configured.', outOfQuota: true }, 429);
   }
 
-  // ---- try Gemini first ----
   if (GEMINI_KEY) {
     const r = await tryGemini(GEMINI_KEY, prompt);
     if (r.ok) return json({ result: r.result, model: 'Gemini' }, 200);
-    // if it's a hard failure (bad key etc), fall through to Groq anyway
   }
 
-  // ---- fall back to Groq ----
   if (GROQ_KEY) {
     const r = await tryGroq(GROQ_KEY, prompt);
     if (r.ok) return json({ result: r.result, model: 'Groq' }, 200);
   }
 
-  // Everything is exhausted or down. Tell the browser to offer BYOK.
   return json({
     error: 'Free usage is used up or the AI providers are busy right now.',
     outOfQuota: true
   }, 429);
 };
 
-/* ---------- Gemini ---------- */
+/* =================== PROMPT ASSEMBLY =================== */
+
+const PLAYBOOK = {
+  'Expired meter':
+    "LA observes a meter grace period: a citation for a meter expired by only a few minutes may be dismissed on that basis alone. If the meter was broken, jammed, blank-screened, rejected payment, or displayed an error, that is a strong affirmative ground: the city cannot cite for failure to pay a meter that could not accept payment. Reporting the malfunction to 311 creates an official record. Even without that, DEMAND the city's meter maintenance and outage log for that meter on that date, which the city maintains.",
+  'Street sweeping / cleaning':
+    "TIMING IS THE STRONGEST ANGLE. A street-sweeping citation written even minutes outside the posted hours is invalid. LADOT's own published example: sweeping hours 7-9am Tuesday, citation written at 9:04am, citation found INVALID. Always test the citation time against the posted hours. SECOND: signage must be visible to a reasonable driver. THIRD: demand the sweeper's route or GPS log for that date, which the city maintains. If the sweeper never came, or had already swept the block, the restriction's purpose was not frustrated. FOURTH: active loading or unloading may be an applicable exception.",
+  'No parking permit / permit zone':
+    "If the user held a valid permit at the time, the violation did not occur. A permit valid but not visible, fallen from the mirror, or overlooked by the officer should be dismissed on proof of the permit. Provide the permit number and issuance date. Check whether the citation time even falls within the permit-restriction hours.",
+  'Red zone / loading zone':
+    "Active loading or unloading is a recognized exception in many loading zones: assert it directly as the primary ground. Faded, chipped, or ambiguous curb paint, or a zone with no posted sign, undercuts the notice a driver is entitled to. Demand the officer's photos showing the curb condition at the time.",
+  'Time limit exceeded':
+    "The city bears the burden of proving the vehicle exceeded the limit. Chalk marks are easily disturbed; a timestamped photo is the only reliable proof. Demand the officer's timing notes and BOTH photos (initial marking and citation). If the vehicle was moved and returned, it was not continuously parked and the violation did not occur.",
+  'Expired registration':
+    "If registration was valid at citation time (renewal processed, payment made, tags in the mail, or DMV records showing current registration), the violation did not occur, and DMV documentation is usually dispositive. If renewal payment preceded the citation but DMV processing lagged, that good-faith renewal plus processing delay is an extenuating circumstance.",
+  'Other':
+    "Systematically probe: (1) signage, was the restriction clearly posted and visible? (2) timing, does the citation time fall within the restricted hours at all? (3) factual accuracy of the citation itself. (4) any applicable exception. Demand the officer's notes and photographic evidence."
+};
+
+function buildPrompt(f) {
+  const type     = f.type || 'Other';
+  const defects  = Array.isArray(f.defects) ? f.defects : [];
+  const statutes = statutesFor(type, defects.length > 0);
+  const angles   = PLAYBOOK[type] || PLAYBOOK['Other'];
+
+  const defectBlock = defects.length
+    ? `CITATION DEFECTS DETECTED FROM THE TICKET PHOTO. CVC 40202(a) requires a citation to contain specific elements. These appear MISSING or DEFECTIVE on this ticket:
+${defects.map(d => '- ' + d).join('\n')}
+
+Raise these forcefully. Quote the relevant requirement from 40202(a) verbatim. Argue the citation is facially defective. Remember that 40202(a) makes the citation prima facie evidence of the facts contained therein, so the city's case RESTS on this document and its defects go to the heart of the city's only proof. Treat this as a STRONG independent ground and STACK it with the user's factual defense.`
+    : '';
+
+  const sweepBlock = type === 'Street sweeping / cleaning'
+    ? `MANDATORY FOR THIS STREET-SWEEPING TICKET. The citation time is ${f.time || '(unknown)'}. You MUST include a sentence that explicitly raises the posted sweeping hours and asserts that if this time falls outside them, the citation is invalid per LADOT's own standard. Do not omit this. Do not soften it.`
+    : '';
+
+  return `You are an expert on Los Angeles parking citation contests. You are helping a person write their Initial Review statement. This is legitimate self-advocacy: everyone has the right to contest a citation.
+
+Build the STRONGEST case that is fully supported by the facts they gave. Do NOT invent facts, signs, defects, or events they did not report.
+
+${statutes}
+
+WINNING ANGLES FOR THIS VIOLATION TYPE (${type}):
+${angles}
+
+${defectBlock}
+
+${sweepBlock}
+
+HOW TO PRIORITIZE:
+1. If the user gave an AFFIRMATIVE fact that is itself a defense (actively loading or unloading, a valid permit, a broken meter, a wrong plate), LEAD with it, plainly and confidently.
+2. STACK a second independent ground where one exists. The reviewer only has to agree with ONE. Citation defects under 40202(a) and signage failures under 21351 make excellent second grounds.
+3. Frame every argument to land on one of 40215(a)'s three grounds: the violation did not occur, the owner was not responsible, or extenuating circumstances warrant dismissal in the interest of justice.
+4. DEMAND SPECIFIC RECORDS the city actually maintains (meter outage logs, sweeper route logs, the officer's photos and notes). A specific demand is far stronger than a vague request for evidence.
+5. If the user gave NO affirmative facts, hold the city to its burden of proof and attack the citation's accuracy and the adequacy of notice.
+
+QUOTING THE LAW: quote VERBATIM statutory text where it strengthens the argument. Cite sections by number. NEVER invent statutory language or section numbers. Never quote anything marked SUMMARY above.
+
+TONE: respectful, confident, direct. An assertion that the citation was improper, not a plea for a favor.
+BANNED: hedging ("it is difficult for me to understand", "I would appreciate"); soft qualifiers on your own defense ("typically", "generally", "usually", "may be"); "not this but that" constructions; em dashes.
+
+THE FACTS:
+- Citation #: ${f.cite}
+- Plate: ${f.plate || '(not given)'}
+- Date/time issued: ${f.date || '(not given)'} ${f.time || ''}
+- Location: ${f.loc || '(not given)'}
+- Violation: ${f.viol || '(not given)'} / type: ${type}
+- Signage or meter issue reported: ${f.sign || '(none reported)'}
+- Factual error reported: ${f.error || '(none reported)'}
+- Special circumstances reported: ${f.circ || '(none reported)'}
+
+Identify the strongest available ground, then write the statement leading with it.
+
+Return ONLY valid JSON:
+{"angle":"short phrase naming the strongest ground argued","strength":"exactly one of: Strong, Moderate, Thin","assessment":"one honest sentence on how strong this case actually is and why. Do not flatter. Be straight.","statement":"the contest statement, first person, respectful, confident, specific, 160-240 words, ready to paste into the city's reason box","documents":["specific document or city record that would strengthen THIS argument"],"strengthen":["a specific action the user can still take to make this case stronger"],"authorities":["section number of each statute you actually relied on"]}`;
+}
+
+/* =================== PROVIDERS =================== */
+
 async function tryGemini(key, prompt) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -86,13 +149,12 @@ async function tryGemini(key, prompt) {
 
       if (res.ok) {
         const data = await res.json();
-        const text = data.candidates[0].content.parts[0].text;
-        return { ok: true, result: parseResult(text) };
+        return { ok: true, result: parseResult(data.candidates[0].content.parts[0].text) };
       }
 
-      // transient: overloaded or rate limited -> wait and retry
-      if (res.status === 503 || res.status === 429) {
-        if (attempt < 3) { await sleep(600 * attempt); continue; }
+      if ((res.status === 503 || res.status === 429) && attempt < 3) {
+        await sleep(600 * attempt);
+        continue;
       }
       return { ok: false };
     } catch {
@@ -102,15 +164,11 @@ async function tryGemini(key, prompt) {
   return { ok: false };
 }
 
-/* ---------- Groq ---------- */
 async function tryGroq(key, prompt) {
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key
-      },
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
       body: JSON.stringify({
         model: 'llama-3.3-70b-versatile',
         messages: [
@@ -120,9 +178,7 @@ async function tryGroq(key, prompt) {
         temperature: 0.4
       })
     });
-
     if (!res.ok) return { ok: false };
-
     const data = await res.json();
     return { ok: true, result: parseResult(data.choices[0].message.content) };
   } catch {
@@ -130,7 +186,6 @@ async function tryGroq(key, prompt) {
   }
 }
 
-/* ---------- helpers ---------- */
 function parseResult(text) {
   return JSON.parse(String(text).replace(/```json|```/g, '').trim());
 }
